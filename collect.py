@@ -25,6 +25,7 @@ _socket.getaddrinfo = _gai
 CFG = json.load(open("config.json", encoding="utf-8"))
 PAL = ["#dd2590", "#2e90fa", "#12b76a", "#7a5af8", "#f79009", "#06aed4", "#ee46bc", "#4e5ba6"]
 WORKERS = int(CFG.get("workers", 10))
+WD_KEYS = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
 
 def month_start(d, shift):
     y, m = divmod(d.year * 12 + d.month - 1 + shift, 12)
@@ -143,6 +144,92 @@ def collect_gcal(st, d0, d1, prev_halls, prev_gen, now_str):
             halls.append({"name": c["name"], "days": old_days, "updated": old_upd, "error": str(e)})
     return halls
 
+# ---------- Cue Business (Кактус) ----------
+def cue_work_map(svc):
+    res = {}
+    for addr in (svc.get("addresses") or []):
+        for wt in (addr.get("workingTime") or []):
+            s_m, e_m = int(wt["timeStart"]), int(wt["timeEnd"])
+            for dkey in (wt.get("day") or []):
+                res[dkey] = (s_m, e_m)
+        if res:
+            break
+    return res
+
+def collect_cue(st, d0, d1, prev_halls, prev_gen, now_str):
+    tz = dt.timezone(dt.timedelta(hours=st.get("utc_offset", 3)))
+    fallback_work = st.get("work", {"from": 9, "to": 22})
+    cid = st["client_id"]
+    base_origin = st.get("url", "https://cactus.cue.business/services").split("/services")[0].rstrip("/")
+
+    S = requests.Session()
+    S.headers.update({"User-Agent": "Mozilla/5.0", "Origin": base_origin, "Referer": base_origin + "/"})
+    r = S.get(f"https://api.cue.business/v1/services/{cid}/small-subclient", params={"limit": 2000}, timeout=30)
+    r.raise_for_status()
+    services = [x for x in r.json()
+                if x.get("type") == "rent" and not x.get("isDeleted") and x.get("customerCanView", True)]
+    services.sort(key=lambda x: (x.get("sortPosition", 0), x.get("id", 0)))
+
+    start_utc = dt.datetime.combine(d0, dt.time(), tz).astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    start_local = dt.datetime.combine(d0, dt.time(), tz)
+    end_local = dt.datetime.combine(d1 + dt.timedelta(days=1), dt.time(), tz)
+
+    halls = []
+    for svc in services:
+        time.sleep(CFG.get("pause_sec", 0.3))
+        h_name = svc["title"]
+        h_url = f"{base_origin}/booking/{svc['id']}"
+        prev_h = prev_halls.get(h_name, {})
+        wmap = cue_work_map(svc)
+        try:
+            slots, offset, limit = [], 0, 500
+            while offset < 5000:
+                resp = S.get(
+                    "https://api.cue.business/v1/timeslot/basic",
+                    params={"serviceIds": svc["id"], "dateTimeStart": start_utc, "limit": limit, "offset": offset},
+                    timeout=30
+                )
+                resp.raise_for_status()
+                chunk = resp.json()
+                if not chunk:
+                    break
+                slots.extend(chunk)
+                if len(chunk) < limit:
+                    break
+                offset += limit
+
+            segs = []
+            for sl in slots:
+                if sl.get("deletedAt") is not None:
+                    continue
+                if sl.get("availableSpots", 0) > 0:
+                    continue
+                a = dt.datetime.fromisoformat(sl["start"].replace("Z", "+00:00")).astimezone(tz)
+                b = dt.datetime.fromisoformat(sl["end"].replace("Z", "+00:00")).astimezone(tz)
+                if b <= start_local or a >= end_local:
+                    continue
+                segs += split_days(a, b, "занято")
+
+            days, busy_count, free_count = {}, 0, 0
+            for i in range((d1 - d0).days + 1):
+                cur_d = d0 + dt.timedelta(days=i)
+                day = cur_d.isoformat()
+                w0, w1 = wmap.get(WD_KEYS[cur_d.weekday()], (fallback_work["from"] * 60, fallback_work["to"] * 60))
+                ev = sorted([e for e in segs if e["d"] == day], key=lambda e: e["s"])
+                busy = [{"s": e["s"], "e": e["e"], "t": e["t"]} for e in ev]
+                free = complement([[e["s"], e["e"]] for e in ev], w0, w1)
+                days[day] = {"busy": busy, "free": free}
+                busy_count += len(busy); free_count += len(free)
+
+            print(f"  ✓ зал (cue): {h_name} ({busy_count} занятостей, {free_count} свободных окон)")
+            halls.append({"name": h_name, "url": h_url, "days": days, "updated": now_str})
+        except Exception as e:
+            print(f"  ! ошибка: {h_name}: {e}")
+            old_days = prev_h.get("days", {})
+            old_upd = (prev_h.get("updated") or prev_gen) if old_days else ""
+            halls.append({"name": h_name, "url": h_url, "days": old_days, "updated": old_upd, "error": str(e)})
+    return halls
+
 # ---------- AppEvent (freetimes с параллелизмом) ----------
 def ae_api(S, path, pause, **p):
     time.sleep(pause / WORKERS)
@@ -258,13 +345,17 @@ if __name__ == "__main__":
         prev_st = prev_studios.get(st["name"], {})
         prev_halls = {h["name"]: h for h in prev_st.get("halls", []) if "name" in h}
         try:
-            halls = (collect_gcal(st, d0_s, d1_s, prev_halls, prev_gen, now_str)
-                     if st.get("platform") == "gcal"
-                     else collect_appevent(st, d0_s, d1_s, prev_halls, prev_gen, now_str))
+            plat = st.get("platform")
+            if plat == "gcal":
+                halls = collect_gcal(st, d0_s, d1_s, prev_halls, prev_gen, now_str)
+            elif plat == "cue":
+                halls = collect_cue(st, d0_s, d1_s, prev_halls, prev_gen, now_str)
+            else:
+                halls = collect_appevent(st, d0_s, d1_s, prev_halls, prev_gen, now_str)
             all_failed = bool(halls) and all("error" in h for h in halls)
             st_obj = {
                 "id": i, "name": st["name"], "address": st.get("address", ""),
-                "url": st.get("url", ""), "platform": st.get("platform"),
+                "url": st.get("url", ""), "platform": plat,
                 "color": PAL[i % len(PAL)], "halls": halls,
                 "updated": (prev_st.get("updated") or prev_gen) if all_failed else now_str
             }
