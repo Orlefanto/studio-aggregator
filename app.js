@@ -1,9 +1,3 @@
-// === ССЫЛКИ НА ФОТОСТУДИИ И ОФИЦИАЛЬНЫЕ КАЛЕНДАРИ ===
-// vk: ссылка на группу/страницу студии (копируется по иконке копирования и открывается по иконке перехода).
-// site: необязательно — если у студии есть отдельный сайт помимо vk, укажи его тут (иначе иконка перехода откроет vk).
-// studio / halls: ссылки на официальные календари.
-// Если у студии один общий календарь на все залы (как у «Свободы») — заполняй "studio", а "halls" оставь пустым {}.
-// Если у каждого зала свой отдельный календарь — заполняй "halls" по точному названию зала.
 const CALENDAR_LINKS = {
   "Ламер": {
     vk: "https://vk.ru/club201534051",
@@ -24,6 +18,11 @@ const CALENDAR_LINKS = {
   "Свобода": {
     vk: "https://vk.ru/svoboda43",
     studio: "https://appevent.ru/w/18285",
+    halls: {}
+  },
+  "Кактус": {
+    vk: "https://vk.ru/cactus_photostudio",
+    studio: "https://cactus.cue.business/services",
     halls: {}
   }
 };
@@ -112,17 +111,17 @@ function copyText(text, btn){
 
 function studioAggLink(s){
   const cfg = CALENDAR_LINKS[s.name] || {};
-  const hasHallLinks = cfg.halls && Object.values(cfg.halls).some(Boolean);
+  const hasHallLinks = (cfg.halls && Object.values(cfg.halls).some(Boolean)) || s.halls.some(h=>h.url);
   if(hasHallLinks) return "";
   return cfg.studio || s.url || "";
 }
-function hallAggLink(s, hallName){
+function hallAggLink(s, hall){
   const cfg = CALENDAR_LINKS[s.name] || {};
-  return (cfg.halls && cfg.halls[hallName]) || "";
+  return (cfg.halls && hall && cfg.halls[hall.name]) || (hall && hall.url) || "";
 }
-function studioPageLink(s, hallName){
+function studioPageLink(s, hall){
   const cfg = CALENDAR_LINKS[s.name] || {};
-  return (cfg.halls && cfg.halls[hallName]) || cfg.studio || s.url || "";
+  return (cfg.halls && hall && cfg.halls[hall.name]) || (hall && hall.url) || cfg.studio || s.url || "";
 }
 
 function collectErrors(){
@@ -204,7 +203,7 @@ function renderStudio(s){
   const hi = state.hall[s.id]||0, {y,m} = state.month;
   const cur = y+"-"+String(m+1).padStart(2,"0");
   const hall = s.halls[hi];
-  const calUrl = studioPageLink(s, hall && hall.name);
+  const calUrl = studioPageLink(s, hall);
   const errMsg = (hall && hall.error) || s.error;
   const staleDt = (hall && hall.updated) || s.updated;
   const errBanner = errMsg
@@ -255,7 +254,7 @@ function renderAgg(){
     s.halls.forEach((hall,h)=>{
       const day=dayOf(s,h,ds);
       const errBadge = hall.error ? `<span class="hall-err" title="${esc(hallTip(hall))}">!</span>` : "";
-      const hUrl = hallAggLink(s, hall.name);
+      const hUrl = hallAggLink(s, hall);
       const hnHTML = `<div class="hn"><div class="hn-top"><span class="hn-link" data-action="hallgrid" data-id="${s.id}" data-h="${h}" data-d="${ds}">${esc(hall.name)}</span>${errBadge}</div>${hUrl?`<a class="cal-link" href="${esc(hUrl)}" target="_blank" rel="noopener noreferrer">Официальный календарь</a>`:""}</div>`;
       if(!day){ rows+=`<div class="hall-row">${hnHTML}<span class="empty mut">нет данных</span></div>`; return; }
       if(freeMode){
