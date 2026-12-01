@@ -37,9 +37,19 @@
       "name": "Свобода",
       "address": "ул. Заводская, 41",
       "platform": "appevent",
-      "enabled": true,
+      "enabled": false,
       "url": "https://appevent.ru/w/18285",
       "include_dressing": true
+    },
+    {
+      "name": "Кактус",
+      "address": "ул. Ленина, 101А / ТЦ Европейский",
+      "platform": "cue",
+      "enabled": true,
+      "client_id": 991,
+      "url": "https://cactus.cue.business/services",
+      "utc_offset": 3,
+      "work": { "from": 9, "to": 22 }
     }
   ]
 }
